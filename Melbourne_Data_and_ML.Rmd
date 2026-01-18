@@ -718,6 +718,535 @@ if (length(conclusions) > 0) {
 ```
 
 
+# TASK 2: Linear Regression with Multiple Variables
+
+
+```{r}
+# Load necessary libraries
+library(caret)
+library(e1071)
+library(C50)
+library(neuralnet)
+
+# Function to prepare the Melbourne data
+prepare_melbourne_data <- function(file_path) {
+  # Read the data
+  melbourne_data <- read.csv(file_path, stringsAsFactors = TRUE)
+  
+  # Clean and prepare the data
+  melbourne_clean <- melbourne_data %>%
+    # Handle the Distance column properly to avoid NA warnings
+    mutate(Distance = as.numeric(as.character(Distance))) %>%
+    # Handle missing values
+    na.omit()
+  
+  return(melbourne_clean)
+}
+
+
+
+
+task2_linear_regression <- function(file_path) {
+  # Prepare data
+  melbourne_clean <- prepare_melbourne_data(file_path)
+  
+  # Convert Type to dummy variables for regression
+  melbourne_clean <- melbourne_clean %>%
+    mutate(
+      Type_h = ifelse(Type == "h", 1, 0),
+      Type_u = ifelse(Type == "u", 1, 0),
+      Type_t = ifelse(Type == "t", 1, 0)
+    )
+  
+  # Select relevant features for regression
+  regression_data <- melbourne_clean %>%
+    select(Price, Rooms, Bathroom, Car, Landsize, BuildingArea, 
+           YearBuilt, Distance, Type_h, Type_u)
+  
+  # Set seed for reproducibility
+  set.seed(123)
+  
+  # Split data into training (75%) and test (25%) sets
+  train_indices <- createDataPartition(regression_data$Price, p = 0.75, list = FALSE)
+  train_data <- regression_data[train_indices, ]
+  test_data <- regression_data[-train_indices, ]
+  
+  cat("Data split complete: Training set has", nrow(train_data), "observations 
+      and Test set has", 
+      nrow(test_data), "observations.\n\n")
+  
+  
+  # PART 1: Linear Regression with Original (Non-normalized) Data 
+
+  # Build the linear regression model
+  lm_model <- lm(Price ~ ., data = train_data)
+  
+  # Model summary
+  summary_lm <- summary(lm_model)
+  
+  # Get adjusted R-squared
+  adj_r_squared <- summary_lm$adj.r.squared
+
+  
+  # Make predictions on test data
+  predictions <- predict(lm_model, test_data)
+  
+  # Calculate RMSE
+  rmse <- sqrt(mean((predictions - test_data$Price)^2))
+  
+  # Calculate correlation between predicted and actual values
+  correlation <- cor(predictions, test_data$Price)
+  
+  # Print results
+  cat("\nModel Performance on Test Data:\n")
+  cat("Adjusted R-squared (training):", adj_r_squared, "\n")
+  cat("RMSE (test):", rmse, "\n")
+  cat("Correlation between predicted and actual prices:", correlation, "\n\n")
+  
+  
+  
+  # PART 2: Linear Regression with Normalized Data 
+  
+  # Create normalization function (min-max scaling)
+  normalize <- function(x) {
+    return ((x - min(x)) / (max(x) - min(x)))
+  }
+  
+  # Identify numeric columns for normalization (exclude the dummy variables)
+  numeric_cols <- c("Price", "Rooms", "Bathroom", "Car", "Landsize", 
+                    "BuildingArea", "YearBuilt", "Distance")
+  
+  # Create normalized datasets (preserve original Price for evaluation)
+  train_data_normalized <- train_data
+  test_data_normalized <- test_data
+  
+  # Store normalization parameters
+  norm_params <- list()
+  
+  # Normalize training data and store parameters
+  for(col in numeric_cols) {
+    if(col != "Price") {  # Don't normalize the target variable yet
+      col_min <- min(train_data[[col]], na.rm = TRUE)
+      col_max <- max(train_data[[col]], na.rm = TRUE)
+      train_data_normalized[[col]] <- 
+        (train_data[[col]] - col_min)/(col_max - col_min)
+      
+      # Store parameters for test data normalization
+      norm_params[[col]] <- list(min = col_min, max = col_max)
+      
+      # Normalize test data using training parameters
+      test_data_normalized[[col]] <- 
+        (test_data[[col]] - col_min) / (col_max - col_min)
+    }
+  }
+  
+  # Now normalize Price in training data (keep original in test for comparison)
+  price_min <- min(train_data$Price, na.rm = TRUE)
+  price_max <- max(train_data$Price, na.rm = TRUE)
+  train_data_normalized$Price <-
+    (train_data$Price - price_min) / (price_max - price_min)
+  norm_params[["Price"]] <- list(min = price_min, max = price_max)
+  
+  # Build the normalized linear regression model
+  lm_model_norm <- lm(Price ~ ., data = train_data_normalized)
+  
+  # Model summary
+  model_summary_norm <- summary(lm_model_norm)
+  cat("Normalized Model Summary:\n")
+  print(model_summary_norm)
+  
+  # Get adjusted R-squared
+  adj_r_squared_norm <- model_summary_norm$adj.r.squared
+  
+  # Make predictions on normalized test data
+  predictions_norm <- predict(lm_model_norm, test_data_normalized)
+  
+  # Denormalize predictions for proper comparison
+  predictions_denorm <- predictions_norm * (price_max - price_min) + price_min
+  
+  # Calculate RMSE on original scale
+  rmse_norm <- sqrt(mean((predictions_denorm - test_data$Price)^2))
+  
+  # Calculate correlation between predicted and actual values
+  correlation_norm <- cor(predictions_denorm, test_data$Price)
+  
+  # Print results
+  cat("\nNormalized Model Performance on Test Data:\n")
+  cat("Adjusted R-squared (training):", adj_r_squared_norm, "\n")
+  cat("RMSE (test):", rmse_norm, "\n")
+  cat("Correlation between predicted and actual prices:", correlation_norm, "\n\n")
+  
+  
+  #------ PART 3: Comparison of Models ------
+  cat("Part 3: Comparison of Non-normalized vs. Normalized Models\n")
+  
+  
+  # Create a comparison table
+  comparison <- data.frame(
+    Model = c("Non-normalized", "Normalized"),
+    Adjusted_R_Squared = c(adj_r_squared, adj_r_squared_norm),
+    Test_RMSE = c(rmse, rmse_norm),
+    Test_Correlation = c(correlation, correlation_norm)
+  )
+  
+  print(comparison)
+  
+  # Evaluate which model performed better
+  cat("\nFindings:\n")
+  
+  if(rmse < rmse_norm) {
+    cat("- The non-normalized model has a lower RMSE, indicating better 
+        prediction accuracy.\n")
+  } else if(rmse > rmse_norm) {
+    cat("- The normalized model has a lower RMSE, indicating better 
+        prediction accuracy.\n")
+  } else {
+    cat("- Both models have similar RMSE values.\n")
+  }
+  
+  if(correlation > correlation_norm) {
+    cat("- The non-normalized model has a stronger correlation between predictions 
+        and actual values.\n")
+  } else if(correlation < correlation_norm) {
+    cat("- The normalized model has a stronger correlation between predictions 
+        and actual values.\n")
+  } else {
+    cat("- Both models have similar correlation values.\n")
+  }
+  
+  if(adj_r_squared > adj_r_squared_norm) {
+    cat("- The non-normalized model explains more variance in the training data 
+        (higher adjusted R-squared).\n")
+  } else if(adj_r_squared < adj_r_squared_norm) {
+    cat("- The normalized model explains more variance in the training data 
+        (higher adjusted R-squared).\n")
+  } else {
+    cat("- Both models explain a similar amount of variance in the training data.\n")
+  }
+  
+  # Additional insights about the impact of normalization
+  cat("\nImpact of Normalization:\n")
+  cat("- Normalization can help when features have very different scales, 
+      which is the case with housing data.\n")
+  cat("- Features like 'Price', 'Landsize', and 'BuildingArea' have much 
+      larger values than 'Rooms' or 'Bathroom'.\n")
+  cat("- Normalizing puts all features on the same scale (0-1), which can 
+      prevent features with larger values from dominating the model.\n")
+  cat("- The coefficients in the normalized model represent the relative
+      importance of each feature more accurately.\n")
+  
+  # Feature importance based on standardized coefficients
+  cat("\nFeature Importance (based on normalized model coefficients):\n")
+  coef_norm <- coef(lm_model_norm)[-1]  # Remove intercept
+  importance <- data.frame(
+    Feature = names(coef_norm),
+    Coefficient = abs(coef_norm)
+  )
+  importance <- importance[order(-importance$Coefficient), ]
+  print(importance)
+  
+  
+}
+execute_tasks1 <- function() {
+  cat("===== MELBOURNE HOUSING DATA ANALYSIS =====\n\n")
+  cat("Executing Task 2: Linear Regression Analysis\n")
+  task2_linear_regression("melbourne_data.csv")
+}
+execute_tasks1()
+
+```
+
+
+# TASK 3: Classification Models
+
+```{r}
+task3_classification <- function(file_path) {
+  
+  # Prepare data
+  melbourne_clean <- prepare_melbourne_data(file_path)
+  
+  # Select relevant features for classification
+  # We're classifying by Type (h, u, t) using various house features
+  classification_data <- melbourne_clean %>%
+    select(Type, Price, Rooms, Bathroom, Car, Landsize, BuildingArea, 
+           YearBuilt, Distance)
+  
+  # Normalize features to improve classifier performance
+  normalize <- function(x) {
+    return ((x - min(x)) / (max(x) - min(x)))
+  }
+  
+  # Normalize all numeric columns
+  numeric_cols <- c("Price", "Rooms", "Bathroom", "Car", "Landsize", 
+                    "BuildingArea", "YearBuilt", "Distance")
+  
+  classification_data_norm <- classification_data
+  
+  # Store normalization parameters
+  norm_params <- list()
+  
+  # Normalize data
+  for(col in numeric_cols) {
+    col_min <- min(classification_data[[col]], na.rm = TRUE)
+    col_max <- max(classification_data[[col]], na.rm = TRUE)
+    classification_data_norm[[col]] <- 
+      (classification_data[[col]] - col_min) / (col_max - col_min)
+    
+    # Store parameters
+    norm_params[[col]] <- list(min = col_min, max = col_max)
+  }
+  
+  # Set seed for reproducibility
+  set.seed(456)
+  
+  # Split data into training (80%) and test (20%) sets
+  train_indices <- createDataPartition(classification_data_norm$Type, p = 0.8, 
+                                       list = FALSE)
+  train_data <- classification_data_norm[train_indices, ]
+  test_data <- classification_data_norm[-train_indices, ]
+  
+  cat("Data split complete: Training set has", nrow(train_data), "observations 
+      and Test set has", 
+      nrow(test_data), "observations.\n\n")
+  
+  # PART 1: KNN Classification 
+  cat("Part 1: K-Nearest Neighbors (KNN) Classification\n")
+ 
+  
+  # Find the optimal k value using cross-validation
+  k_values <- seq(1, 20, by = 2)
+  k_accuracy <- numeric(length(k_values))
+  
+  # Create train control for cross-validation
+  train_control <- trainControl(method = "cv", number = 5)
+  
+  # Train KNN model with cross-validation for different k values
+  knn_model <- train(
+    Type ~ ., 
+    data = train_data,
+    method = "knn",
+    trControl = train_control,
+    tuneGrid = data.frame(k = k_values)
+  )
+  
+  # Print results of cross-validation
+  cat("KNN Cross-validation Results:\n")
+  print(knn_model)
+  
+  # Get the best k value
+  best_k <- knn_model$bestTune$k
+  cat("\nBest value of k:", best_k, "\n")
+  
+  # Predict on test data using the best model
+  knn_predictions <- predict(knn_model, test_data)
+  
+  # Calculate accuracy
+  knn_accuracy <- mean(knn_predictions == test_data$Type)
+  
+  # Create confusion matrix
+  knn_conf_matrix <- confusionMatrix(knn_predictions, test_data$Type)
+  
+  # Print results
+  cat("\nKNN Classifier Performance:\n")
+  cat("Accuracy:", knn_accuracy, "\n\n")
+  cat("Confusion Matrix:\n")
+  print(knn_conf_matrix$table)
+  cat("\nDetailed Statistics:\n")
+  print(knn_conf_matrix$byClass)
+  
+  #------ PART 2: C5.0 Decision Tree Classification ------
+  cat("\nPart 2: C5.0 Decision Tree Classification\n")
+ 
+  # Train C5.0 model
+  c50_model <- C5.0(train_data[, -1], train_data$Type)
+  
+  # Print model summary
+  cat("C5.0 Model Summary:\n")
+  print(summary(c50_model))
+  
+  # Predict on test data
+  c50_predictions <- predict(c50_model, test_data[, -1])
+  
+  # Calculate accuracy
+  c50_accuracy <- mean(c50_predictions == test_data$Type)
+  
+  # Create confusion matrix
+  c50_conf_matrix <- confusionMatrix(c50_predictions, test_data$Type)
+  
+  # Print results
+  cat("\nC5.0 Classifier Performance:\n")
+  cat("Accuracy:", c50_accuracy, "\n\n")
+  cat("Confusion Matrix:\n")
+  print(c50_conf_matrix$table)
+  cat("\nDetailed Statistics:\n")
+  print(c50_conf_matrix$byClass)
+  
+   #PART 3: Artificial Neural Network Classification 
+  cat("\nPart 3: Artificial Neural Network (ANN) Classification\n")
+  
+  # Convert Type to one-hot encoding for ANN
+  # First get factor levels of Type
+  type_levels <- levels(train_data$Type)
+  
+  # Create a model formula for ANN
+  # Using all predictors but excluding the response variable
+  formula_ann <- as.formula(paste("Type ~", paste(setdiff(names(train_data), "Type"), collapse = " + ")))
+  
+  # Set up training control for ANN with cross-validation
+  ann_train_control <- trainControl(
+    method = "cv",
+    number = 5,
+    classProbs = TRUE,
+    verboseIter = FALSE
+  )
+  
+  # Set up grid for tuning ANN parameters
+  ann_grid <- expand.grid(
+    size = c(5, 10, 15),    # Number of neurons in hidden layer
+    decay = c(0.001, 0.01, 0.1)  # Weight decay parameter
+  )
+  
+  cat("Training ANN model with cross-validation...\n")
+  
+  # Train the ANN model using caret's train function and nnet as the method
+  ann_model <- train(
+    formula_ann,
+    data = train_data,
+    method = "nnet",
+    trControl = ann_train_control,
+    tuneGrid = ann_grid,
+    maxit = 500,   # Maximum iterations
+    linout = FALSE, # Not regression
+    trace = FALSE  # Don't show training progress
+  )
+  
+  # Print results of cross-validation
+  cat("ANN Cross-validation Results:\n")
+  print(ann_model)
+  
+  # Best parameters
+  cat("\nBest ANN parameters:\n")
+  print(ann_model$bestTune)
+  
+  # Predict on test data
+  ann_predictions <- predict(ann_model, test_data)
+  
+  # Calculate accuracy
+  ann_accuracy <- mean(ann_predictions == test_data$Type)
+  
+  # Create confusion matrix
+  ann_conf_matrix <- confusionMatrix(ann_predictions, test_data$Type)
+  
+  # Print results
+  cat("\nANN Classifier Performance:\n")
+  cat("Accuracy:", ann_accuracy, "\n\n")
+  cat("Confusion Matrix:\n")
+  print(ann_conf_matrix$table)
+  cat("\nDetailed Statistics:\n")
+  print(ann_conf_matrix$byClass)
+
+  
+  
+  #PART 4: Comparison of Classifiers:
+  cat("\nPart 3: Comparison of Classification Models\n")
+  
+  # Create a comparison table - REMOVED ann_accuracy which was causing the error
+  comparison <- data.frame(
+    Classifier = c("KNN", "C5.0 Decision Tree"),
+    Accuracy = c(knn_accuracy, c50_accuracy),
+    Kappa = c(knn_conf_matrix$overall["Kappa"], 
+              c50_conf_matrix$overall["Kappa"])
+  )
+  
+  # Add average F1 score for each classifier
+  comparison$F1_Score <- c(
+    mean(knn_conf_matrix$byClass[, "F1"]),
+    mean(c50_conf_matrix$byClass[, "F1"]))
+  
+  
+  
+  print(comparison)
+  
+  # Determine the best classifier
+  best_classifier <- comparison$Classifier[which.max(comparison$Accuracy)]
+  
+  cat("\nFindings:\n")
+  cat("- The best performing classifier based on accuracy is:", best_classifier, "\n")
+  
+  # Detailed analysis of classifier performance
+  cat("\nDetailed Analysis of Classifier Performance:\n")
+  
+  # Compare performance by class
+  cat("1. Performance by House Type:\n")
+  
+  # House type performance for KNN
+  cat("   KNN:\n")
+  cat("   - House (h): F1 =", round(knn_conf_matrix$byClass["Class: h", "F1"], 3), "\n")
+  cat("   - Unit (u): F1 =", round(knn_conf_matrix$byClass["Class: u", "F1"], 3), "\n")
+  cat("   - Townhouse (t): F1 =", round(knn_conf_matrix$byClass["Class: t", "F1"], 3), "\n\n")
+  
+  # House type performance for C5.0
+  cat("   C5.0:\n")
+  cat("   - House (h): F1 =", round(c50_conf_matrix$byClass["Class: h", "F1"], 3), "\n")
+  cat("   - Unit (u): F1 =", round(c50_conf_matrix$byClass["Class: u", "F1"], 3), "\n")
+  cat("   - Townhouse (t): F1 =", round(c50_conf_matrix$byClass["Class: t", "F1"], 3), "\n\n")
+  
+  # Advantages and disadvantages of each classifier
+  cat("2. Advantages and Disadvantages:\n")
+  
+  cat("   KNN:\n")
+  cat("   + Simple and intuitive algorithm\n")
+  cat("   + Non-parametric (makes no assumptions about data distribution)\n")
+  cat("   - Sensitive to irrelevant features\n")
+  cat("   - Computationally expensive for large datasets\n\n")
+  
+  cat("   C5.0:\n")
+  cat("   + Produces interpretable rules/trees\n")
+  cat("   + Automatically handles feature selection\n")
+  cat("   + Fast classification once trained\n")
+  cat("   - Can overfit without proper pruning\n\n")
+  
+  cat("   ANN:\n")
+  cat("   + Can model complex non-linear relationships\n")
+  cat("   + Handles high-dimensional data well\n")
+  cat("   + Often achieves high accuracy with proper tuning\n")
+  cat("   - 'Black box' nature makes interpretation difficult\n")
+  cat("   - Requires tuning of multiple hyperparameters\n")
+  cat("   - Computationally intensive to train\n\n")
+
+  
+  # Conclusion
+  cat("3. Conclusion:\n")
+  
+  if(best_classifier == "KNN") {
+    cat("   The KNN classifier performed best, suggesting that similar properties tend to have the same type.\n")
+    cat("   This indicates that there are clear patterns in the feature space that separate different property types.\n")
+  } else if(best_classifier == "C5.0 Decision Tree") {
+    cat("   The C5.0 Decision Tree performed best, indicating that there are specific rules or thresholds\n")
+    cat("   that can effectively separate different property types. This suggests that certain features\n")
+    cat("   are strongly predictive of property type in a hierarchical manner.\n")
+  } else if(best_classifier == "Artificial Neural Network") {
+    cat("   The Artificial Neural Network performed best, suggesting that there are complex non-linear\n")
+    cat("   relationships between features that define property types. ANNs excel at capturing these\n")
+    cat("   intricate patterns, which simpler models might miss.\n")
+  }
+
+  
+  
+}
+
+
+# Task 3: Classification Analysis
+execute_tasks2 <- function() {
+  task3_classification("melbourne_data.csv")
+}
+# Execute the tasks
+execute_tasks2()
+```
+
+
+
+
 
 
 
