@@ -1,0 +1,725 @@
+---
+title: "Assignment2"
+author: "Pankaj Bhusal"
+date: "2025-04-02"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+```
+
+
+```{r}
+# Statistical Analysis of Melbourne Housing Data
+
+# Load necessary libraries - ensuring they load properly
+library(tidyverse)
+# If tidyverse fails to load properly, load required packages individually
+if(!exists("select", mode="function")) {
+  library(dplyr)
+}
+library(ggplot2)
+library(stats)
+library(scales)
+```
+
+## Load Melbourne dataset
+```{r}
+# Import the Melbourne housing dataset with proper handling
+melbourne_data <- read.csv("melbourne_data.csv", header = FALSE, skip = 1)
+
+# Set proper column names
+col_names <- c("Index", "Date", "Type", "Price", "Landsize", "BuildingArea", 
+               "Rooms", "Bathroom", "Car", "YearBuilt", "Distance", 
+               "Regionname", "Propertycount")
+names(melbourne_data) <- col_names
+
+
+# Clean the data: First convert columns to appropriate types
+melbourne_clean <- melbourne_data %>%
+  # Convert columns to appropriate types
+  mutate(
+    Price = as.numeric(as.character(Price)),
+    Distance = as.numeric(as.character(Distance)),
+    Landsize = as.numeric(as.character(Landsize)),
+    BuildingArea = as.numeric(as.character(BuildingArea)),
+    Rooms = as.numeric(as.character(Rooms)),
+    Bathroom = as.numeric(as.character(Bathroom)),
+    Car = as.numeric(as.character(Car)),
+    YearBuilt = as.numeric(as.character(YearBuilt)),
+    Type = as.factor(Type)
+  ) %>%
+  # Drop index column
+  dplyr::select(-Index)
+
+# Keep track of initial count
+initial_count <- nrow(melbourne_clean)
+message(" Initial row count after initial cleaning: ", initial_count)
+```
+# Exploratory Data Analysis (Before Imputation)
+
+## Distribution of House Prices
+```{r}
+melbourne_clean %>%
+  filter(!is.na(Price)) %>%
+  ggplot(aes(x = Price)) +
+  geom_histogram(fill = "skyblue", bins = 50) +
+  geom_vline(aes(xintercept = median(Price, na.rm=TRUE)), color="red", linetype="dashed", size=1) +
+  theme_minimal() +
+  ggtitle("Distribution of House Prices (Before Imputation)") +
+  xlab("Price (AUD)") +
+  ylab("Frequency") +
+  scale_x_continuous(labels=scales::comma)
+
+
+```
+## Year Built
+```{r}
+melbourne_clean %>%
+  filter(!is.na(YearBuilt)) %>%
+  ggplot(aes(x = YearBuilt)) +
+  geom_histogram(fill = "coral", bins = 30, color = "black") +
+  theme_minimal() +
+  labs(title="Distribution of Year Built (Before Imputation)", x="Year Built", y="Frequency")
+
+```
+
+## Building Area vs Property Price
+```{r}
+melbourne_clean %>%
+  filter(!is.na(Price), !is.na(BuildingArea)) %>%
+  ggplot(aes(x=BuildingArea, y=Price)) +
+  geom_point(alpha=0.4, color='blue') +
+  geom_smooth(method='lm', color='red') +
+  scale_x_continuous(labels=scales::comma) +
+  scale_y_continuous(labels=scales::comma) +
+  labs(title="Building Area vs Property Price (Before Imputation)", x="Building Area", y="Price (AUD)") +
+  theme_minimal()
+
+```
+
+## Number of Rooms vs Property Price
+```{r}
+melbourne_clean %>%
+  filter(!is.na(Price), !is.na(Rooms)) %>%
+  ggplot(aes(x=factor(Rooms), y=Price, fill=factor(Rooms))) +
+  geom_violin(trim=FALSE) +
+  geom_boxplot(width=0.1, fill="white") +
+  scale_y_continuous(labels=scales::comma) +
+  labs(title="Price Distribution by Number of Rooms (Before Imputation)", x="Rooms", y="Price (AUD)") +
+  theme_minimal()
+```
+
+
+
+# Data Preprocessing: Handle missing values 
+```{r}
+# Calculate median YearBuilt by region and type for  imputation
+
+region_year_medians <- melbourne_clean %>%
+  filter(!is.na(YearBuilt)) %>%
+  group_by(Regionname) %>%
+  summarize(median_year = median(YearBuilt, na.rm = TRUE))
+
+type_year_medians <- melbourne_clean %>%
+  filter(!is.na(YearBuilt)) %>%
+  group_by(Type) %>%
+  summarize(median_year = median(YearBuilt, na.rm = TRUE))
+
+# BuildingArea to Landsize ratio by property type (for BuildingArea imputation)
+bldg_land_ratio <- melbourne_clean %>%
+  filter(!is.na(BuildingArea) & !is.na(Landsize) & Landsize > 0) %>%
+  group_by(Type) %>%
+  summarize(avg_ratio = mean(BuildingArea/Landsize, na.rm = TRUE))
+
+# Price per room by region (for Price imputation)
+price_by_room_region <- melbourne_clean %>%
+  filter(!is.na(Price) & !is.na(Rooms) & Rooms > 0) %>%
+  group_by(Regionname) %>%
+  summarize(price_per_room = median(Price/Rooms, na.rm = TRUE))
+
+# Impute YearBuilt based on region first, then type if region data unavailable
+for(i in 1:nrow(melbourne_clean)) {
+  if(is.na(melbourne_clean$YearBuilt[i])) {
+    region <- as.character(melbourne_clean$Regionname[i])
+    type <- as.character(melbourne_clean$Type[i])
+    
+    # Try region-based imputation first
+    region_median <- region_year_medians$median_year[region_year_medians$Regionname == region]
+    if(length(region_median) > 0 && !is.na(region_median)) {
+      melbourne_clean$YearBuilt[i] <- region_median
+    } else {
+      # Fall back to type-based imputation
+      type_median <- type_year_medians$median_year[type_year_medians$Type == type]
+      if(length(type_median) > 0 && !is.na(type_median)) {
+        melbourne_clean$YearBuilt[i] <- type_median
+      } else {
+        # Last resort: overall median
+        melbourne_clean$YearBuilt[i] <- median(melbourne_clean$YearBuilt, na.rm = TRUE)
+      }
+    }
+  }
+}
+
+# Impute BuildingArea based on Landsize and property type
+for(i in 1:nrow(melbourne_clean)) {
+  if(is.na(melbourne_clean$BuildingArea[i]) & !is.na(melbourne_clean$Landsize[i])
+     & melbourne_clean$Landsize[i] > 0) {
+    type <- as.character(melbourne_clean$Type[i])
+    ratio <- bldg_land_ratio$avg_ratio[bldg_land_ratio$Type == type]
+    
+    if(length(ratio) > 0 && !is.na(ratio)) {
+      melbourne_clean$BuildingArea[i] <- melbourne_clean$Landsize[i] * ratio
+    } else {
+      # Fall back to overall median ratio
+      overall_ratio <- mean(melbourne_clean$BuildingArea/melbourne_clean$Landsize, na.rm = TRUE)
+      melbourne_clean$BuildingArea[i] <- melbourne_clean$Landsize[i] * overall_ratio
+    }
+  }
+}
+
+# Impute missing Price values based on region and room count
+for(i in 1:nrow(melbourne_clean)) {
+  if(is.na(melbourne_clean$Price[i]) & !is.na(melbourne_clean$Rooms[i]) & melbourne_clean$Rooms[i] > 0) {
+    region <- as.character(melbourne_clean$Regionname[i])
+    price_factor <- price_by_room_region$price_per_room[price_by_room_region$Regionname == region]
+    
+    if(length(price_factor) > 0 && !is.na(price_factor)) {
+      melbourne_clean$Price[i] <- price_factor * melbourne_clean$Rooms[i]
+    } else {
+      # Fall back to overall median price per room
+      overall_price_per_room <- median(melbourne_clean$Price/melbourne_clean$Rooms, na.rm = TRUE)
+      melbourne_clean$Price[i] <- overall_price_per_room * melbourne_clean$Rooms[i]
+    }
+  }
+}
+
+# For remaining missing values, use more standard imputation methods
+numeric_cols <- c("Distance", "Landsize", "BuildingArea", "Rooms", "Bathroom", "Car", "Price")
+
+# Store original missing values count for reporting
+na_counts_before <- colSums(is.na(melbourne_clean[numeric_cols]))
+
+# Impute remaining missing values with medians by property type
+for(col in numeric_cols) {
+  if(sum(is.na(melbourne_clean[[col]])) > 0) {
+    # Calculate medians by property type
+    type_medians <- tapply(melbourne_clean[[col]], melbourne_clean$Type, median, na.rm = TRUE)
+    
+    # Impute based on property type
+    for(type in unique(melbourne_clean$Type)) {
+      idx <- which(melbourne_clean$Type == type & is.na(melbourne_clean[[col]]))
+      if(length(idx) > 0 && !is.na(type_medians[type])) {
+        melbourne_clean[[col]][idx] <- type_medians[type]
+      }
+    }
+    
+    # Check if there are still NA values and fill with overall median if needed
+    if(sum(is.na(melbourne_clean[[col]])) > 0) {
+      melbourne_clean[[col]][is.na(melbourne_clean[[col]])] <- median(melbourne_clean[[col]], na.rm = TRUE)
+    }
+  }
+}
+```
+# EDA after Imputations:
+## Distribution of House Prices (Histogram - After Imputation)
+```{r}
+melbourne_clean %>%
+  ggplot(aes(x = Price)) +
+  geom_histogram(fill = "green", bins = 50) +
+  geom_vline(aes(xintercept = median(Price)), color="red", linetype="dashed", size=1) +
+  theme_minimal() +
+  ggtitle("Distribution of House Prices (After Imputation)") +
+  xlab("Price (AUD)") +
+  ylab("Frequency") +
+  scale_x_continuous(labels=scales::comma)
+```
+## Year built 
+```{r}
+melbourne_clean %>%
+  ggplot(aes(x = YearBuilt)) +
+  geom_histogram(fill = "darkcyan", bins = 30, color = "black") +
+  theme_minimal() +
+  labs(title="Distribution of Year Built (After Imputation)", x="Year Built", y="Frequency")
+
+
+```
+## Building Area vs Property Price
+```{r}
+melbourne_clean %>%
+  ggplot(aes(x=BuildingArea, y=Price)) +
+  geom_point(alpha=0.4, color='purple') +
+  geom_smooth(method='lm', color='red') +
+  scale_x_continuous(labels=scales::comma) +
+  scale_y_continuous(labels=scales::comma) +
+  labs(title="Building Area vs Property Price (After Imputation)", x="Building Area", y="Price (AUD)") +
+  theme_minimal()
+
+
+```
+## Number of Rooms vs Property Price
+```{r}
+melbourne_clean %>%
+  ggplot(aes(x=factor(Rooms), y=Price, fill=factor(Rooms))) +
+  geom_violin(trim=FALSE) +
+  geom_boxplot(width=0.1, fill="white") +
+  scale_y_continuous(labels=scales::comma) +
+  labs(title="Price Distribution by Number of Rooms (After Imputation)", x="Rooms", y="Price (AUD)") +
+  theme_minimal()
+
+```
+
+# Handle Outliers
+## OUTLIER DETECTION AND REMOVAL
+```{r}
+# Store original row count before outlier removal
+pre_outlier_count <- nrow(melbourne_clean)
+
+# Create a logical vector for each row (TRUE = keep, FALSE = remove)
+keep_rows <- rep(TRUE, nrow(melbourne_clean))
+
+# 1. Fix impossible YearBuilt values (future years and implausibly old buildings)
+cat("Checking YearBuilt for impossible values...\n")
+current_year <- as.numeric(format(Sys.Date(), "%Y"))
+future_years <- melbourne_clean$YearBuilt > current_year
+implausibly_old <- melbourne_clean$YearBuilt < 1800  # Setting 1800 as reasonable minimum for Melbourne
+
+if(sum(future_years, na.rm = TRUE) > 0) {
+  cat(paste0("Found ", sum(future_years, na.rm = TRUE), " properties with impossible future build years\n"))
+  keep_rows <- keep_rows & (!future_years)
+}
+
+if(sum(implausibly_old, na.rm = TRUE) > 0) {
+  cat(paste0("Found ", sum(implausibly_old, na.rm = TRUE), 
+             " properties with implausibly old build years (before 1800)\n"))
+  keep_rows <- keep_rows & (!implausibly_old)
+}
+
+# 2. Handle other outliers using IQR method
+identify_outliers <- function(x, column_name, multiplier = 1.5) {
+  q1 <- quantile(x, 0.25, na.rm = TRUE)
+  q3 <- quantile(x, 0.75, na.rm = TRUE)
+  iqr <- q3 - q1
+  
+  # Define upper and lower bounds
+  lower_bound <- q1 - multiplier * iqr
+  upper_bound <- q3 + multiplier * iqr
+  
+  # Identify outliers
+  outliers <- x < lower_bound | x > upper_bound
+  outlier_count <- sum(outliers, na.rm = TRUE)
+  
+  if(outlier_count > 0) {
+    cat(paste0("Column ", column_name, ": ", outlier_count, " outliers detected"))
+    cat(paste0(" (bounds: ", round(lower_bound, 2), " to ", round(upper_bound, 2), ")\n"))
+  }
+  
+  return(!outliers)
+}
+
+# Columns to check for outliers with specific multipliers
+outlier_checks <- list(
+  Price = 3,            # Use wider bounds for price (3*IQR)
+  Landsize = 2,         # Use 2*IQR for landsize
+  BuildingArea = 2,     # Use 2*IQR for building area
+  Rooms = 2,            # Use 2*IQR for rooms
+  Bathroom = 2,         # Use 2*IQR for bathrooms
+  Car = 2,              # Use 2*IQR for car spaces
+  Distance = 2          # Use 2*IQR for distance
+)
+
+# Check each column for outliers
+for(col in names(outlier_checks)) {
+  # Skip if column doesn't exist
+  if(!col %in% names(melbourne_clean)) next
+  
+  # Only consider numeric columns with non-NA values
+  if(is.numeric(melbourne_clean[[col]])) {
+    # Create logical vector for this column (TRUE = not an outlier)
+    multiplier <- outlier_checks[[col]]
+    not_outlier <- identify_outliers(melbourne_clean[[col]], col, multiplier)
+    
+    # Update the overall keep_rows vector
+    keep_rows <- keep_rows & not_outlier
+  }
+}
+```
+
+# Additional specific checks for data validity
+```{r}
+# Check for properties with BuildingArea > Landsize (if both are positive)
+invalid_area <- melbourne_clean$BuildingArea > melbourne_clean$Landsize & 
+  melbourne_clean$BuildingArea > 0 & 
+  melbourne_clean$Landsize > 0
+if(sum(invalid_area, na.rm = TRUE) > 0) {
+  cat(paste0("Found ", sum(invalid_area, na.rm = TRUE), " properties with BuildingArea > Landsize\n"))
+  keep_rows <- keep_rows & (!invalid_area)
+}
+
+# Remove zero prices (if any remained after imputation)
+zero_prices <- melbourne_clean$Price <= 0
+if(sum(zero_prices, na.rm = TRUE) > 0) {
+  cat(paste0("Found ", sum(zero_prices, na.rm = TRUE), " properties with zero or negative prices\n"))
+  keep_rows <- keep_rows & (!zero_prices)
+}
+
+# Remove outliers
+melbourne_clean <- melbourne_clean[keep_rows, ]
+
+# Report results
+cat(paste0("\nRows before outlier removal: ", pre_outlier_count, "\n"))
+cat(paste0("Rows after outlier removal: ", nrow(melbourne_clean), "\n"))
+cat(paste0("Number of outliers removed: ", pre_outlier_count - nrow(melbourne_clean), "\n"))
+```
+
+```{r}
+# Box plots of key numeric variables after outlier removal
+numeric_vars <- c("Price", "Landsize", "BuildingArea", "Distance")
+
+# Create boxplots for these variables
+par(mfrow=c(2,2), mar=c(4,4,2,1))
+for(var in numeric_vars) {
+  if(var %in% names(melbourne_clean)) {
+    boxplot(melbourne_clean[[var]], main=paste("Boxplot of", var), col="lightblue")
+  }
+}
+```
+
+# DATA CLEANING SUMMARY
+```{r}
+initial_rows <- nrow(melbourne_data)
+post_first_clean <- initial_count
+final_rows <- nrow(melbourne_clean)
+
+message("Initial row count: ", initial_rows)
+message("After first cleaning stage: ", post_first_clean)
+message("Final row count after all cleaning: ", final_rows)
+
+# Missing values before and after
+message("Missing values BEFORE intelligent imputation:")
+knitr::kable(as.data.frame(na_counts_before), col.names = c("Missing Count"))
+
+message("Missing values AFTER imputation:")
+print(colSums(is.na(melbourne_clean)))
+```
+
+## Summary of Imputation Methods Used
+- **YearBuilt**: Median imputation based on **Region** or **Property Type**.
+- **BuildingArea**: Imputed from **Landsize** using typical ratios by **Property Type**.
+- **Price**: Estimated based on **Room Count** and region-specific **Median Price per Room**.
+- **Other numeric columns**: Imputed using **Median Values** grouped by **Property Type**
+
+
+
+
+# EXPLORATORY DATA ANALYSIS After removing outliers.
+```{r}
+# 1. Basic summary statistics
+
+print(summary(melbourne_clean[c("Price", "Rooms", "Distance", "Landsize", "BuildingArea", "YearBuilt")]))
+
+
+# 2. Price distribution by property type
+cat("\nGenerating plot: Property Prices by Type\n")
+p1 <- ggplot(melbourne_clean, aes(x = Type, y = Price)) +
+  geom_boxplot(fill = "lightblue") +
+  labs(title = "Property Prices by Type",
+       x = "Property Type (h=house, u=unit, t=townhouse)", 
+       y = "Price (AUD)") +
+  scale_y_continuous(labels = dollar_format(prefix = "$", suffix = "", 
+                                            big.mark = ",", decimal.mark = "."),
+                     breaks = seq(0, max(melbourne_clean$Price, na.rm = TRUE), 
+                                  by = 500000)) +
+  theme_minimal() +
+  theme(axis.text.y = element_text(hjust = 1))
+print(p1)
+
+# 3. Relationship between Rooms and Price
+cat("\nGenerating plot: Property Prices by Number of Rooms\n")
+p3 <- ggplot(melbourne_clean, aes(x = as.factor(Rooms), y = Price)) +
+  geom_boxplot(fill = "lightgreen") +
+  labs(title = "Property Prices by Number of Rooms",
+       x = "Number of Rooms",
+       y = "Price (AUD)") +
+  scale_y_continuous(labels = dollar_format(prefix = "$", suffix = "", 
+                                            big.mark = ",", decimal.mark = "."),
+                     breaks = seq(0, max(melbourne_clean$Price, na.rm = TRUE), 
+                                  by = 500000)) +
+  theme_minimal() +
+  theme(axis.text.y = element_text(hjust = 1))
+print(p3)
+```
+# HYPOTHESIS FORMULATION AND TESTING
+
+##  Hypothesis 1: Property Type and Price
+
+**Null Hypothesis (Ho):**  
+There is **no significant difference** in the median property prices between houses and units/apartments.
+
+**Alternative Hypothesis (H1):**  
+The **median property price differs significantly** between houses and units/apartments.
+
+```{r}
+
+# Filter data for hypothesis 1
+h1_data <- melbourne_clean %>%
+  filter(Type %in% c("h", "u"))
+
+# Two-sample t-test
+type_test <- t.test(Price ~ Type, data = h1_data)
+print(type_test)
+```
+
+## Hypothesis 2: Building Area and Property Price
+
+**Null Hypothesis (Ho):**  
+There is **no correlation** between a property's **building area** and its **price**.
+
+**Alternative Hypothesis (H1):**  
+There is a **significant correlation** between a property's **building area** and its **price**.
+
+```{r}
+# Correlation test (no need to filter since we've imputed missing values)
+cor_test <- cor.test(melbourne_clean$BuildingArea, melbourne_clean$Price, method = "pearson")
+print(cor_test)
+```
+
+
+##  Hypothesis 3: Number of Rooms and Property Price
+
+**Null Hypothesis (Ho):**  
+There is **no significant difference** in property prices across different **room counts**.
+
+**Alternative Hypothesis (H1):**  
+At least **one room count category** has a **significantly different** property price than others.
+
+```{r}
+# Filter to room counts 1 to 5 to avoid outliers
+h3_data <- melbourne_clean %>%
+  filter(Rooms <= 5)
+
+# Perform ANOVA test
+rooms_anova <- aov(Price ~ as.factor(Rooms), data = h3_data)
+anova_summary <- summary(rooms_anova)
+
+# Print summary table
+anova_summary
+
+# Extract p-value correctly
+anova_pvalue <- anova_summary[[1]]["Pr(>F)"][[1]][1]
+# Extract and print the p-value
+anova_pvalue <- anova_summary[[1]]["Pr(>F)"][[1]][1]
+cat("\nP-value from ANOVA test:", round(anova_pvalue, 5), "\n")
+```
+
+##  Hypothesis 4: Year Built and Property Price
+
+**Null Hypothesis (Ho):**  
+There is **no correlation** between a property's **year of construction** and its **price**.
+
+**Alternative Hypothesis (H1):**  
+There **is a significant correlation** between a property's **year of construction** and its **price**.
+```{r}
+# Correlation test for YearBuilt and Price
+# Pearson correlation test between YearBuilt and Price
+year_cor_test <- cor.test(melbourne_clean$YearBuilt, melbourne_clean$Price, method = "pearson")
+
+# Print full test result
+year_cor_test
+
+```
+
+# RESULTS AND CONCLUSIONS
+
+# Results for Hypothesis 1
+##  Hypothesis 1: Property Type and Price
+
+**Test Used:** Two-sample t-test (Comparing means of two independent groups)
+
+```{r hypothesis1-result, results='asis'}
+type_p <- type_test$p.value
+
+# Calculate means for each group
+house_mean <- mean(h1_data$Price[h1_data$Type == "h"], na.rm = TRUE)
+unit_mean <- mean(h1_data$Price[h1_data$Type == "u"], na.rm = TRUE)
+
+if (type_p < 0.05) {
+  cat("**Conclusion:** We reject the null hypothesis. There is a significant difference 
+      in property prices between houses and units/apartments.\n\n")
+  cat("**Mean price for houses:**", format(round(house_mean), big.mark=","), "AUD  \n")
+  cat("**Mean price for units/apartments:**", format(round(unit_mean), big.mark=","), "AUD\n")
+} else {
+  cat("**Conclusion:** We fail to reject the null hypothesis. There is insufficient evidence 
+      of a difference in property prices between houses and units/apartments.\n")
+}
+```
+
+##  Hypothesis 2: Building Area and Property Price
+
+**Test Used:** Pearson correlation test (measuring linear relationship between two continuous variables)
+
+
+```{r}
+# Extract values
+correlation <- cor_test$estimate
+cor_pvalue <- cor_test$p.value
+
+# Print summary
+cat("**Correlation coefficient:**", round(correlation, 4), "  \n")
+cat("**p-value:**", round(cor_pvalue, 5), "  \n\n")
+
+# Interpret the results
+if (cor_pvalue < 0.05) {
+  cat("**Conclusion:** We reject the null hypothesis. There is a significant correlation 
+      between building area and property price.  \n\n")
+  
+  if (correlation > 0) {
+    strength <- ifelse(correlation > 0.7, "strong", ifelse(correlation > 0.3, "moderate", "weak"))
+    cat("The correlation is **positive**, meaning properties with larger building areas 
+        tend to have higher prices.  \n")
+    cat("The correlation coefficient of", round(correlation, 3), "indicates a **", strength, "** positive relationship.  \n")
+  } else {
+    strength <- ifelse(abs(correlation) > 0.7, "strong", ifelse(abs(correlation) > 0.3, "moderate", "weak"))
+    cat("The correlation is **negative**, meaning properties with larger building areas tend to have lower prices.  \n")
+    cat("This correlation is **", strength, "** and unusual — it may warrant further investigation.  \n")
+  }
+} else {
+  cat("**Conclusion:** We fail to reject the null hypothesis. There is insufficient evidence of a 
+      significant correlation between building area and property price.  \n")
+}
+```
+
+
+## Hypothesis 3: Number of Rooms and Property Price
+
+**Test Used:** One-way ANOVA (comparing means across different room counts)
+
+```{r}
+# Show ANOVA p-value
+cat("**ANOVA p-value:**", round(anova_pvalue, 5), "  \n\n")
+
+# Interpret results
+if (anova_pvalue < 0.05) {
+  cat("**Conclusion:** We reject the null hypothesis. Property prices significantly differ 
+      across different room counts.  \n\n")
+  
+  # Mean prices by room count
+  room_means <- tapply(h3_data$Price, h3_data$Rooms, mean, na.rm = TRUE)
+  cat("**Mean prices by room count:**  \n")
+  for (i in names(room_means)) {
+    cat(paste0("- ", i, " rooms: ", format(round(room_means[i]), big.mark = ","), " AUD  \n"))
+  }
+  cat("\n")
+  
+  # Tukey HSD post-hoc analysis
+  cat("**Post-hoc analysis (Tukey HSD):** Identifying which room counts differ significantly.  \n\n")
+  print(TukeyHSD(rooms_anova))
+  
+} else {
+  cat("**Conclusion:** We fail to reject the null hypothesis. There is no significant 
+      difference in property prices across room counts.  \n")
+}
+```
+
+
+## Hypothesis 4: Year Built and Property Price
+
+**Test Used:** Pearson correlation test (measuring linear relationship between two continuous variables)
+
+```{r hypothesis4-result, results='asis'}
+# Extract values
+year_r <- year_cor_test$estimate
+year_p <- year_cor_test$p.value
+
+# Display results
+cat("**Correlation coefficient:**", round(year_r, 4), "  \n")
+cat("**p-value:**", round(year_p, 5), "  \n\n")
+
+# Interpret conclusion
+if (year_p < 0.05) {
+  cat("**Conclusion:** We reject the null hypothesis. There is a significant correlation 
+      between a property's year of construction and its price.  \n\n")
+  
+  if (year_r > 0) {
+    strength <- ifelse(year_r > 0.7, "strong", ifelse(year_r > 0.3, "moderate", "weak"))
+    cat("The correlation is **positive**, indicating that newer properties tend to have higher prices.  \n")
+    cat("The correlation coefficient of", round(year_r, 3), "indicates a **", strength, "** positive relationship.  \n")
+  } else {
+    strength <- ifelse(abs(year_r) > 0.7, "strong", ifelse(abs(year_r) > 0.3, "moderate", "weak"))
+    cat("The correlation is **negative**, indicating that older properties tend to have higher prices.  \n")
+    cat("The correlation coefficient of", round(abs(year_r), 3), "indicates a **", strength, "** negative relationship.  \n")
+  }
+  
+} else {
+  cat("**Conclusion:** We fail to reject the null hypothesis. There is insufficient 
+      evidence of a correlation between year built and property price.  \n")
+}
+```
+
+
+
+## Final Conclusions
+
+Based on our statistical analysis of the Melbourne housing market data, we conclude:
+
+```{r }
+conclusions <- c()
+
+# Hypothesis 1: Property Type
+if (exists("type_test") && type_test$p.value < 0.05) {
+  conclusions <- c(conclusions,
+    paste0("1. **Property type significantly affects price** — houses average **",
+           format(round(house_mean), big.mark = ","), " AUD**, while units/apartments average **",
+           format(round(unit_mean), big.mark = ","), " AUD**."))
+}
+
+# Hypothesis 2: Building Area
+if (exists("cor_test") && cor_test$p.value < 0.05) {
+  strength <- ifelse(abs(cor_test$estimate) > 0.7, "strong",
+                     ifelse(abs(cor_test$estimate) > 0.3, "moderate", "weak"))
+  direction <- ifelse(cor_test$estimate > 0, "positive", "negative")
+  conclusions <- c(conclusions,
+    paste0("2. There is a **", strength, "** **", direction, "** correlation (r = ",
+           round(cor_test$estimate, 3), ") between building area and price, 
+           confirming that larger properties tend to command higher prices."))
+}
+
+# Hypothesis 3: Rooms
+if (exists("anova_pvalue") && anova_pvalue < 0.05) {
+  conclusions <- c(conclusions,
+    "3. **The number of rooms significantly affects property prices**, with prices 
+    increasing as room count increases.")
+}
+
+# Hypothesis 4: Year Built
+if (exists("year_cor_test") && year_cor_test$p.value < 0.05) {
+  strength <- ifelse(abs(year_cor_test$estimate) > 0.7, "strong",
+                     ifelse(abs(year_cor_test$estimate) > 0.3, "moderate", "weak"))
+  direction <- ifelse(year_cor_test$estimate > 0, "positive", "negative")
+  conclusions <- c(conclusions,
+    paste0("4. There is a **", strength, "** **", direction, "** correlation (r = ",
+           round(year_cor_test$estimate, 3), ") between year built and property price,
+           indicating that ",
+           ifelse(direction == "positive", "newer", "older"),
+           " properties tend to command higher prices."))
+}
+
+# Display conclusions or fallback
+if (length(conclusions) > 0) {
+  cat(paste(conclusions, collapse = "\n\n"))
+} else {
+  cat("- None of the hypotheses were statistically supported. This may indicate 
+      that the examined factors are not primary drivers of price, or that the 
+      dataset may have limitations.  \n")
+}
+
+```
+
+
+
+
+
+
+
